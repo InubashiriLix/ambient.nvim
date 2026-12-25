@@ -1,0 +1,56 @@
+{
+    "latitude": 51.5,
+    "longitude": -0.1276,
+    "generationtime_ms": 0.0729560852050781,
+    "utc_offset_seconds": 0,
+    "timezone": "GMT",
+    "timezone_abbreviation": "GMT",
+    "elevation": 23.0,
+    "current_units": {
+        "time": "iso8601",
+        "interval": "seconds",
+        "temperature_2m": "\u00b0C",
+        "relative_humidity_2m": "%",
+        "apparent_temperature": "\u00b0C",
+        "is_day": "",
+        "precipitation": "mm",
+        "rain": "mm",
+        "showers": "mm",
+        "snowfall": "cm",
+        "weather_code": "wmo code",
+        "cloud_cover": "%",
+        "wind_speed_10m": "km/h"
+    },
+    "current": {
+        "time": "2026-10-25T09:00",
+        "interval": 900,
+        "temperature_2m": 18.4,
+        "relative_humidity_2m": 86,
+        "apparent_temperature": 17.9,
+        "is_day": 0,
+        "precipitation": 1.2,
+        "rain": 1.2,
+        "showers": 0.0,
+        "snowfall": 0.0,
+        "weather_code": 61,
+        "cloud_cover": 100,
+        "wind_speed_10m": 14.8
+    },
+    "minutely_15_units": {
+        "time": "iso8601",
+        "precipitation": "mm"
+    },
+    "minutely_15": {
+        "time": [
+            "2026-10-25T09:00",
+            "2026-10-25T09:15",
+            "2026-10-25T09:30",
+            "2026-10-25T09:45",
+            "2026-10-25T10:00",
+            "2026-10-25T10:15",
+            "2026-10-25T10:30",
+            "2026-10-25T10:45"
+        ],
+        "precipitation": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+}

@@ -13,6 +13,7 @@
 - 支持暂停和恢复当前歌曲。
 - 支持随机选歌和顺序选歌。
 - 支持单目录、多目录、完整播放列表。
+- 支持按天气、本地时间和番茄钟状态自动切换歌单的环境规则。
 - 提供显示标题、艺术家、专辑和封面的短时角落提示窗。
 - 支持 `lualine.nvim` 状态栏进度组件。
 - 提供用户命令和 `:checkhealth ambient`。
@@ -74,6 +75,7 @@
 
 - Neovim
 - `mpv`
+- `curl`，用于环境规则里的天气数据源
 - `ffprobe`，可选，用于读取音频时长和进度
 - `image.nvim` 或 `img2txt`，可选，用于在歌曲提示窗里渲染封面
 - `lualine.nvim`，可选，用于状态栏进度组件
@@ -188,6 +190,138 @@ interval = {
 }
 ```
 
+## 环境规则
+
+`ambient.nvim` 可以根据环境自动切换歌单，支持三类数据源：
+
+- `weather` — Open-Meteo 实时天气（无需 API key），包含未来一小时降水。
+- `time` — 本地时间窗口、星期、夜间。
+- `focus` — 番茄钟阶段。
+
+规则是声明式的：`when` 中出现的命名空间之间是 AND；命名空间内部每个字段都要匹配，只有 `conditions` 是 OR。规则按 `priority` 从大到小排序，同优先级按配置顺序，第一条命中的生效。
+
+```lua
+require("ambient").setup({
+    music_dir = "~/music/ambient",
+    context = {
+        enable           = true,
+        switch           = "next_track", -- immediate | next_track | never
+        autoplay         = false,
+        respect_manual   = true,
+        restore_previous = true,
+        settle           = { polls = 2, min_dwell_ms = 10 * 60 * 1000 },
+        weather          = {
+            -- 城市名只会解析一次并缓存，也可以直接写 latitude/longitude
+            location = { city = "Shanghai" },
+            -- 可选：系统 DNS 污染 api.open-meteo.com 时，用 DoH 解析真实 IP
+            -- doh_url = {
+            --     "https://dns.alidns.com/resolve",
+            --     "https://doh.pub/dns-query",
+            -- },
+        },
+        playlists = {
+            { name = "rain",  path = "~/music/weather/rain" },
+            { name = "storm", path = "~/music/weather/storm" },
+            { name = "night", path = "~/music/weather/night" },
+        },
+        rules = {
+            {
+                name     = "storm",
+                priority = 100,
+                playlist = "storm",
+                when     = { weather = { conditions = { "thunder", "hail" } } },
+            },
+            {
+                name     = "rain",
+                priority = 90,
+                playlist = "rain",
+                when     = {
+                    weather = {
+                        conditions           = { "rain", "drizzle" },
+                        precipitation_min_mm = 0.2,
+                    },
+                },
+            },
+            {
+                name     = "rain_incoming",
+                priority = 80,
+                playlist = "rain",
+                when     = { weather = { rain_incoming_within_min = 30 } },
+            },
+            {
+                name     = "night",
+                priority = 20,
+                playlist = "night",
+                when     = { time = { after = "22:00", before = "06:00" } },
+            },
+        },
+    },
+})
+```
+
+`context.playlists` 会自动并入普通歌单列表，扫描方式和其它歌单一致，也可以手动选择。
+
+### 规则字段
+
+| 来源      | 字段                                             | 含义                                                                                                                     |
+| --------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `weather` | `conditions`                                     | OR 列表：`clear`、`mainly_clear`、`partly_cloudy`、`cloudy`、`overcast`、`fog`、`drizzle`、`rain`、`heavy_rain`、`freezing_rain`、`snow`、`thunder`、`hail`。 |
+| `weather` | `is_day`                                         | 布尔值。                                                                                                                 |
+| `weather` | `temperature_min_c` / `temperature_max_c`        | 摄氏温度上下限。                                                                                                         |
+| `weather` | `feels_like_min_c` / `feels_like_max_c`          | 体感温度上下限。                                                                                                         |
+| `weather` | `precipitation_min_mm` / `precipitation_max_mm`  | 当前降水量上下限。                                                                                                       |
+| `weather` | `wind_min_kph` / `wind_max_kph`                  | 风速上下限。                                                                                                             |
+| `weather` | `humidity_min` / `humidity_max`                  | 湿度上下限。                                                                                                             |
+| `weather` | `cloud_min` / `cloud_max`                        | 云量上下限。                                                                                                             |
+| `weather` | `rain_incoming_within_min`                       | N 分钟内要开始下雨时命中。                                                                                               |
+| `time`    | `after` / `before`                               | `HH:MM` 时间窗口，支持跨午夜。                                                                                           |
+| `time`    | `weekdays`                                       | ISO 星期列表，`1` = 周一 … `7` = 周日。                                                                                  |
+| `time`    | `night`                                          | 布尔值，夜间定义为 20:00–05:59。                                                                                         |
+| `focus`   | `phase`                                          | `IDLE`、`FOCUS`、`RELAX`，或它们的列表。                                                                                 |
+| `focus`   | `active`                                         | 布尔值。                                                                                                                 |
+
+### 切换行为
+
+| 调度器状态          | `immediate`                | `next_track`         | `never`    |
+| ------------------- | -------------------------- | -------------------- | ---------- |
+| `PLAYING`           | 立刻切换并开始播放。       | 下一首开始前应用。   | 仅记录。   |
+| `PAUSED`            | 挂起。                     | 挂起。               | 仅记录。   |
+| `INTERVAL` / `NEXT` | 挂起。                     | 挂起。               | 仅记录。   |
+| `READY` / `STOPPED` | 挂起；`autoplay` 为真则起播。 | 同上。             | 仅记录。   |
+
+安全策略：
+
+- 天气规则需要连续 `settle.polls` 次匹配，且两次自动切换之间至少间隔 `settle.min_dwell_ms`。
+- 天气请求失败或过期会把快照标记为 `stale`。`stale` 数据不会产生新的决策，所以断网不会把歌单切来切去。
+- 手动选择歌单（`:Ambient select playlist`、`:Ambient select music`、`:Ambient play`）会进入手动覆盖；引擎继续记录，但直到另一条规则开始命中或执行 `:Ambient context clear` 才再次切换。
+- 番茄钟运行期间暂停自动切换，除非规则显式针对 `focus`。
+- 没有规则命中时，`restore_previous` 会回到覆盖前的歌单。
+
+### 环境命令
+
+| 命令                                                     | 作用                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| `:Ambient context`                                       | 查看天气快照、生效规则和待切换歌单。                     |
+| `:Ambient context on` / `off` / `toggle`                 | 运行时开启/关闭自动切换。                                |
+| `:Ambient context refresh`                               | 立即抓天气并重新评估规则。                               |
+| `:Ambient context switch immediate\|next_track\|never`   | 修改当前会话的切换策略。                                 |
+| `:Ambient context autoplay on\|off`                      | 允许/禁止空闲时自动开始播放。                            |
+| `:Ambient context rules`                                 | 列出规则、优先级和当前生效项。                           |
+| `:Ambient context apply <rule>`                          | 立即强制应用某条规则，跳过稳定判定和驻留。               |
+| `:Ambient context clear`                                 | 撤销覆盖并回到之前的歌单。                               |
+| `:Ambient context test <preset>`                         | 注入假快照，适合演示。                                   |
+| `:Ambient weather`                                       | 只查看天气状态。                                         |
+| `:Ambient weather refresh`                               | 等价于 `context refresh`。                               |
+| `:Ambient weather test <preset>`                         | 预设：`clear`、`night`、`cloudy`、`overcast`、`fog`、`drizzle`、`rain`、`rain_incoming`、`heavy_rain`、`snow`、`thunder`、`hot`、`cold`。 |
+| `:Ambient weather city <name>`                           | 当前会话内改用城市名定位。                               |
+| `:Ambient weather location <lat> <lon>`                  | 当前会话内改用经纬度定位。                               |
+
+天气数据默认来自 Open-Meteo，不需要 API key。如果所在网络污染或封锁 `api.open-meteo.com`，可以配置 `context.weather.doh_url`（建议同时填阿里 DNS `https://dns.alidns.com/resolve` 和腾讯 `https://doh.pub/dns-query`）；ambient 会并发试完所有 A 记录、淘汰持续超时的地址并缓存结果。
+
+国内网络建议用 `provider = "auto"`：优先 Open-Meteo（有 15 分钟降水，`rain_incoming_within_min` 可命中），连不上时自动回退到 `weather_cn`（`d1.weather.com.cn`，只有实况）。同时填 `location.latitude`/`longitude` 和 `location.city_code`，两条路都能走。`weather_cn` 单独使用没有短临降水。
+
+如果要用和风天气：在控制台拿到 **API Host** 和 **key** 后设置 `provider = "qweather"`、`api_host`、`key`。和风提供实况 + 未来两小时 5 分钟降水，`rain_incoming_within_min` 可用；**分钟级接口必须填经纬度**（用 `经度,纬度`），只填 `city_code` 也能取实况，但不会有短临降水。
+
 ## 命令
 
 | 命令                                     | 作用                                     |
@@ -209,6 +343,8 @@ interval = {
 | `:Ambient progress window`               | 切换可聚焦的播放进度控制浮窗。           |
 | `:Ambient focus`                         | 使用内置音乐进行一次专注休息周期。       |
 | `:Ambient sisyphus`                      | 播放西西弗斯彩蛋动画和音乐。             |
+| `:Ambient context ...`                   | 环境规则与天气，见[环境规则](#环境规则)。 |
+| `:Ambient weather ...`                   | 天气状态、刷新和测试预设。               |
 
 每一级子命令都支持补全。例如，在 `:Ambient select` 后触发补全会列出所有选择
 命令。
@@ -408,6 +544,34 @@ progress = {
 只要至少有一个播放列表可用，不存在的播放列表目录会被跳过并给出警告；
 所有配置目录都不可用时，setup 才会失败。
 
+环境规则选项：
+
+| 选项                                             | 含义                                                                         |
+| ------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `context.enable`                                 | 启用环境规则。                                                               |
+| `context.switch`                                 | 默认切换策略：`immediate`、`next_track` 或 `never`。                         |
+| `context.autoplay`                               | 调度器空闲时，规则命中是否自动开始播放。                                     |
+| `context.respect_manual`                         | 手动选择歌单后，直到条件变化前不自动切换。                                   |
+| `context.restore_previous`                       | 没有规则命中时回到覆盖前的歌单。                                             |
+| `context.suspend_during_focus`                   | 番茄钟运行期间暂停自动切换。                                                 |
+| `context.notify_on_switch`                       | 规则切换歌单时通知。                                                         |
+| `context.tick.interval_ms`                       | 规则重评估周期，至少 5000 毫秒。                                             |
+| `context.settle.polls`                           | 天气规则需要的连续匹配次数。                                                 |
+| `context.settle.min_dwell_ms`                    | 两次自动切换之间的最短间隔。                                                 |
+| `context.weather.enable`                         | 启用天气数据源。                                                             |
+| `context.weather.provider`                       | `auto`、`open_meteo`（默认）、`qweather` 或 `weather_cn`。                    |
+| `context.weather.api_host`                       | 和风天气 API Host，例如 `https://xxxx.re.qweatherapi.com`；`qweather` 必填。  |
+| `context.weather.key`                            | 和风天气 API key；`qweather` 必填，建议用 `os.getenv("QWEATHER_KEY")`。       |
+| `context.weather.location.city`                  | Open-Meteo 使用的城市名，解析一次后缓存。                                    |
+| `context.weather.location.city_code`             | `weather_cn`/`qweather` 使用的城市代码，例如上海是 `101020100`。             |
+| `context.weather.location.latitude` / `.longitude` | 显式经纬度，优先于城市名；必须成对设置。                                   |
+| `context.weather.refresh_ms`                     | 天气轮询周期，至少 300000 毫秒（5 分钟）。                                   |
+| `context.weather.timeout_ms`                     | `curl` 请求超时。                                                            |
+| `context.weather.cache_ttl_ms`                   | 磁盘缓存仍算新鲜的有效期。                                                   |
+| `context.weather.doh_url`                        | 可选 DoH 地址或地址列表，用于 DNS 被污染时解析 API 真实 IP。                 |
+| `context.playlists[]`                            | `{ name, path }`，会自动并入普通歌单列表。                                   |
+| `context.rules[]`                                | `{ name, priority, switch?, autoplay?, playlist, when }` 规则。              |
+
 进度组件选项：
 
 | 选项                                 | 含义                                                                                   |
@@ -445,7 +609,7 @@ progress = {
 :checkhealth ambient
 ```
 
-它会检查 `mpv`、可选的 `ffprobe`，以及配置的音乐目录。
+它会检查 `mpv`、可选的 `ffprobe`，以及配置的音乐目录。启用环境规则后，还会检查 `curl`、天气定位、天气歌单目录，以及最近一次天气快照的时间。
 
 ## 文档
 

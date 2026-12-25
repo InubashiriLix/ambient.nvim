@@ -9,12 +9,13 @@ CONTENTS                                                   *ambient-contents*
 4. Commands                                          |ambient-commands|
 5. Playback modes                                    |ambient-modes|
 6. Playlists                                         |ambient-playlists|
-7. Statusline progress                               |ambient-progress|
-8. Current-track popup                               |ambient-track-popup|
-9. Configuration                                     |ambient-config|
-10. Lua API                                          |ambient-api|
-11. Health check                                     |ambient-health|
-12. Troubleshooting                                  |ambient-troubleshooting|
+7. Context rules                                     |ambient-context|
+8. Statusline progress                               |ambient-progress|
+9. Current-track popup                               |ambient-track-popup|
+10. Configuration                                     |ambient-config|
+11. Lua API                                          |ambient-api|
+12. Health check                                     |ambient-health|
+13. Troubleshooting                                  |ambient-troubleshooting|
 
 ==============================================================================
 INTRODUCTION                                           *ambient-introduction*
@@ -165,6 +166,49 @@ COMMANDS                                                 *ambient-commands*
     focus
         Run one focus/relax cycle with the bundled music.
 
+    context
+        Show the context engine status: weather snapshot, active rule, and
+        pending playlist switch. See |ambient-context|.
+
+    context on|off|toggle
+        Enable or disable automatic context switching at runtime.
+
+    context refresh
+        Fetch weather immediately and re-evaluate rules.
+
+    context switch {immediate|next_track|never}
+        Change the playlist switch policy for this session.
+
+    context autoplay on|off
+        Allow or forbid starting playback when a rule applies while idle.
+
+    context rules
+        List configured rules, priorities, and the active rule.
+
+    context apply {name}
+        Force a rule now, bypassing settle and dwell checks.
+
+    context clear
+        Undo the current override and return to the previous playlist.
+
+    context test {preset}
+        Inject a fake weather snapshot. See |ambient-context| for presets.
+
+    weather
+        Show the weather part of the context status.
+
+    weather refresh
+        Same as "context refresh".
+
+    weather test {preset}
+        Inject a fake weather snapshot.
+
+    weather city {name}
+        Override the weather location with a city name for this session.
+
+    weather location {lat} {lon}
+        Override the weather location with coordinates for this session.
+
 COMMAND MIGRATION                                *ambient-command-migration*
 
 Legacy flat commands such as :AmbientStart and :AmbientSelectMusic are no
@@ -254,6 +298,88 @@ sort_field
 
 sort_direction
     Either asc or desc.
+
+==============================================================================
+CONTEXT RULES                                              *ambient-context*
+
+ambient.nvim can switch playlists based on the environment. Sources:
+
+  weather   Open-Meteo current conditions and the next hour of precipitation.
+            No API key is required; requests use curl and are asynchronous.
+  time      Local clock windows, ISO weekdays, and night (20:00-05:59).
+  focus     The bonus tomato clock phase (IDLE, FOCUS, RELAX).
+
+Example: >
+  require("ambient").setup({
+      music_dir = "~/music/ambient",
+      context = {
+          enable           = true,
+          switch           = "next_track",
+          settle           = { polls = 2, min_dwell_ms = 10 * 60 * 1000 },
+          weather          = { location = { city = "Shanghai" } },
+          playlists        = {
+              { name = "rain",  path = "~/music/weather/rain" },
+              { name = "storm", path = "~/music/weather/storm" },
+          },
+          rules            = {
+              { name = "storm", priority = 100, playlist = "storm",
+                when = { weather = { conditions = { "thunder", "hail" } } } },
+              { name = "rain", priority = 90, playlist = "rain",
+                when = { weather = { conditions = { "rain", "drizzle" } } } },
+          },
+      },
+  })
+<
+
+RULE MATCHING~
+Rules are sorted by priority descending, then declaration order. The first
+match wins. Namespaces present in |when| are ANDed. Fields inside a namespace
+are ANDed, except `conditions`, which is OR.
+
+WEATHER FIELDS~
+  conditions                clear, mainly_clear, partly_cloudy, cloudy,
+                            overcast, fog, drizzle, rain, heavy_rain,
+                            freezing_rain, snow, thunder, hail
+  is_day                    boolean
+  temperature_min_c         temperature_max_c
+  feels_like_min_c          feels_like_max_c
+  precipitation_min_mm      precipitation_max_mm
+  wind_min_kph              wind_max_kph
+  humidity_min              humidity_max
+  cloud_min                 cloud_max
+  rain_incoming_within_min  rain starts within N minutes
+
+TIME FIELDS~
+  after, before             "HH:MM"; windows wrap across midnight
+  weekdays                  ISO days, 1 = Monday .. 7 = Sunday
+  night                     boolean, 20:00-05:59
+
+FOCUS FIELDS~
+  phase                     IDLE, FOCUS, RELAX, or a list of them
+  active                    boolean
+
+SWITCHING~
+  Policy         PLAYING              PAUSED / INTERVAL / READY / STOPPED
+  immediate      switch and play now  pending (start now if autoplay)
+  next_track     before the next track  pending (start now if autoplay)
+  never          record only          record only
+
+Weather rules need settle.polls consecutive matches and respect
+settle.min_dwell_ms. Failed or expired weather data is marked stale and never
+triggers a decision. Manual playlist selection sets an override until a
+different rule matches or ":Ambient context clear" runs. Automatic switching is
+suspended while the focus clock runs unless the rule targets focus. When no rule
+matches anymore, restore_previous returns to the playlist active before the
+override.
+
+PRESETS~
+":Ambient weather test" and ":Ambient context test" accept:
+  clear night cloudy overcast fog drizzle rain rain_incoming
+  heavy_rain snow thunder hot cold
+
+EVENTS~
+  User AmbientContextChanged      a rule applied, was restored, or cleared
+  User AmbientFocusStateChanged   the tomato clock changed phase
 
 ==============================================================================
 STATUSLINE PROGRESS                                      *ambient-progress*
@@ -622,6 +748,87 @@ track_popup.margin
 track_popup.cover.backend
     One of auto, image.nvim, ascii, or none. See |ambient-track-popup|.
 
+context.enable
+    Enable environment rules. See |ambient-context|.
+
+context.switch
+    Default switch policy: immediate, next_track, or never.
+
+context.autoplay
+    Start playback when a rule applies while the scheduler is idle.
+
+context.respect_manual
+    Keep manual playlist choices until a different rule matches.
+
+context.restore_previous
+    Return to the previous playlist when no rule matches anymore.
+
+context.suspend_during_focus
+    Suspend automatic switching while the focus clock runs.
+
+context.notify_on_switch
+    Notify when a rule switches playlists.
+
+context.tick.interval_ms
+    Rule re-evaluation interval. At least 5000.
+
+context.settle.polls
+    Consecutive matching evaluations required for weather rules.
+
+context.settle.min_dwell_ms
+    Minimum time between automatic switches.
+
+context.weather.enable
+    Enable the weather source.
+
+context.weather.provider
+    One of auto, open_meteo (default), qweather, or weather_cn. auto tries
+    open_meteo first and falls back to weather_cn. open_meteo is global and has
+    15 minute precipitation. qweather needs an API Host and key (see below),
+    and provides observed conditions plus 5 minute precipitation. weather_cn
+    uses d1.weather.com.cn, needs no key and is fast from mainland China, but
+    has no short-range forecast.
+
+context.weather.location.city_code
+    City/location id for weather_cn and qweather, for example 101020100 for
+    Shanghai.
+
+context.weather.location.city
+    City name, resolved once through Open-Meteo geocoding and cached.
+
+context.weather.location.latitude, context.weather.location.longitude
+    Explicit coordinates. Takes precedence over city; both must be set.
+
+context.weather.refresh_ms
+    Weather poll interval. At least 300000 (5 minutes).
+
+context.weather.timeout_ms
+    curl request timeout.
+
+context.weather.cache_ttl_ms
+    How long a cached weather snapshot still counts as fresh.
+
+context.weather.api_host
+    QWeather API Host, for example https://xxxx.re.qweatherapi.com. Required
+    when provider is qweather; without the scheme https:// is added.
+
+context.weather.key
+    QWeather API key. Required when provider is qweather. Prefer reading it
+    from an environment variable in your config instead of committing it.
+
+context.weather.doh_url
+    Optional DNS-over-HTTPS endpoint or list of endpoints. When set, ambient
+    resolves the API hostname through DoH, tries every returned A record in
+    parallel, and pins them with "curl --resolve". Cached answers are reused
+    until their TTL expires. This keeps the weather source working on networks
+    whose system DNS poisons the API host.
+
+context.playlists
+    List of { name, path } playlists merged into the normal playlist list.
+
+context.rules
+    List of { name, priority, switch?, autoplay?, playlist, when } rules.
+
 show_notifications
     Boolean shorthand. Set to false to disable all notifications.
 
@@ -633,6 +840,22 @@ LUA API                                                     *ambient-api*
 
 require("ambient").setup(opts)                         *ambient.setup()*
     Configure ambient.nvim and scan playlists.
+
+require("ambient").context_status()              *ambient.context_status()*
+    Return the context engine status: weather snapshot, active rule, pending
+    switch, and last error.
+
+require("ambient").context_refresh([cb])         *ambient.context_refresh()*
+    Fetch weather immediately and re-evaluate rules.
+
+require("ambient").context_set_enabled(enabled)  *ambient.context_set_enabled()*
+    Enable or disable automatic context switching at runtime.
+
+require("ambient").context_clear()                 *ambient.context_clear()*
+    Undo the current context override and return to the previous playlist.
+
+require("ambient").context_test_weather(preset) *ambient.context_test_weather()*
+    Inject a fake weather snapshot. See |ambient-context| for presets.
 
 require("ambient").start()                             *ambient.start()*
     Start scheduling and playback.

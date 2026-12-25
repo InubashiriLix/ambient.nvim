@@ -1,0 +1,65 @@
+{
+  "latitude": 35.6762,
+  "longitude": 139.6503,
+  "generationtime_ms": 0.06103515625,
+  "utc_offset_seconds": 32400,
+  "timezone": "Asia/Tokyo",
+  "timezone_abbreviation": "JST",
+  "elevation": 40.0,
+  "current_units": {
+    "time": "iso8601",
+    "interval": "seconds",
+    "temperature_2m": "\u00b0C",
+    "relative_humidity_2m": "%",
+    "apparent_temperature": "\u00b0C",
+    "is_day": "",
+    "precipitation": "mm",
+    "rain": "mm",
+    "showers": "mm",
+    "snowfall": "cm",
+    "weather_code": "wmo code",
+    "cloud_cover": "%",
+    "wind_speed_10m": "km/h"
+  },
+  "current": {
+    "time": "2026-10-25T18:00",
+    "interval": 900,
+    "temperature_2m": 22.1,
+    "relative_humidity_2m": 78,
+    "apparent_temperature": 23.4,
+    "is_day": 0,
+    "precipitation": 0.0,
+    "rain": 0.0,
+    "showers": 0.0,
+    "snowfall": 0.0,
+    "weather_code": 96,
+    "cloud_cover": 95,
+    "wind_speed_10m": 22.0
+  },
+  "minutely_15_units": {
+    "time": "iso8601",
+    "precipitation": "mm"
+  },
+  "minutely_15": {
+    "time": [
+      "2026-10-25T18:00",
+      "2026-10-25T18:15",
+      "2026-10-25T18:30",
+      "2026-10-25T18:45",
+      "2026-10-25T19:00",
+      "2026-10-25T19:15",
+      "2026-10-25T19:30",
+      "2026-10-25T19:45"
+    ],
+    "precipitation": [
+      0.6,
+      0.4,
+      0.2,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

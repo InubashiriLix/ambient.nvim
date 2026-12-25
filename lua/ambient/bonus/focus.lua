@@ -74,6 +74,19 @@ local function emitTrackChanged()
     })
 end
 
+local function emitFocusStateChanged()
+    if vim.api == nil or type(vim.api.nvim_exec_autocmds) ~= "function" then
+        return
+    end
+
+    vim.schedule(function()
+        pcall(vim.api.nvim_exec_autocmds, "User", {
+            pattern  = "AmbientFocusStateChanged",
+            modeline = false,
+        })
+    end)
+end
+
 local function pollTrackInfo()
     if type(player.drainEvents) ~= "function" or type(vim.defer_fn) ~= "function" then
         return
@@ -106,6 +119,7 @@ end
 function M.focus_callback()
     -- when the focus is ended, then transform the state
     M.state = State.RELAX
+    emitFocusStateChanged()
     vim.notify("Focus Session Complete")
     vim.notify("Both of us die today. One, just a little later than the other.")
 
@@ -123,6 +137,7 @@ function M.focus_callback()
     local play_err = player:play(next_music)
     if play_err ~= nil then
         M.state = State.IDLE
+        emitFocusStateChanged()
         vim.notify("Failed to start relax music: " .. tostring(play_err), vim.log.levels.ERROR)
         return
     end
@@ -140,6 +155,7 @@ end
 function M.relax_callback()
     -- finish this epoch by returning to focus music without starting another timer
     M.state = State.IDLE
+    emitFocusStateChanged()
     vim.notify("Get up")
     vim.notify("Never learning. Never comprehending. Never consistent. If only you could see.")
     vim.notify("Continue or not, it's up to you, coward!")
@@ -249,9 +265,11 @@ function M:startOneFocusEpoch()
     trackStarted()
 
     self.state         = M.State.FOCUS
+    emitFocusStateChanged()
     local timer_result = self.focus_timer:start()
     if not timer_result.ok then
         self.state = M.State.IDLE
+        emitFocusStateChanged()
         player:stop()
         return result.err(timer_result.err)
     end
