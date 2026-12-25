@@ -152,6 +152,71 @@ local M = {}
 ---@field left? integer
 ---@field right? integer
 
+---@class AmbientContextWeatherConfig
+---@field enable boolean
+---@field provider string
+---@field location AmbientWeatherLocation
+---@field refresh_ms integer
+---@field timeout_ms integer
+---@field cache_ttl_ms integer
+---@field doh_url? string|string[] DNS-over-HTTPS endpoints used to pin API hostnames.
+---@field api_host? string QWeather API Host, required when provider is qweather.
+---@field key? string QWeather API key, required when provider is qweather.
+
+---@class AmbientContextTickConfig
+---@field interval_ms integer
+
+---@class AmbientContextSettleConfig
+---@field polls integer
+---@field min_dwell_ms integer
+
+---@class AmbientContextPlaylistConfig
+---@field name string
+---@field path string
+---@field ext? string[]
+---@field recursive_depth? integer
+---@field sort_field? SortField
+---@field sort_direction? SortDirection
+
+---@class AmbientContextRuleConfig
+---@field name string
+---@field priority? number
+---@field switch? "immediate" | "next_track" | "never"
+---@field autoplay? boolean
+---@field playlist string
+---@field playlist_path? string Resolved at runtime.
+---@field when? table
+
+---@class AmbientContextConfig
+---@field enable boolean
+---@field switch "immediate" | "next_track" | "never"
+---@field autoplay boolean
+---@field respect_manual boolean
+---@field restore_previous boolean
+---@field suspend_during_focus boolean
+---@field notify_on_switch boolean
+---@field tick AmbientContextTickConfig
+---@field settle AmbientContextSettleConfig
+---@field weather AmbientContextWeatherConfig
+---@field playlists? AmbientContextPlaylistConfig[]
+---@field rules? AmbientContextRuleConfig[]
+
+---@class AmbientContextCompiledRule
+---@field name string
+---@field priority number
+---@field switch? "immediate" | "next_track" | "never"
+---@field autoplay? boolean
+---@field playlist string
+---@field playlist_path? string
+---@field when table
+---@field order integer
+
+---@class AmbientContextSnapshot
+---@field at integer
+---@field weather AmbientWeatherSnapshot
+---@field time AmbientTimeSnapshot
+---@field focus AmbientFocusSnapshot
+
 ---@class AmbientConfig
 ---@field enable boolean
 ---@field mode AmbientPlayMode
@@ -167,5 +232,6 @@ local M = {}
 ---@field interval AmbientIntervalConfig
 ---@field show_notifications? boolean
 ---@field show_notification AmbientShowNotificationConfig
+---@field context AmbientContextConfig
 
 return M

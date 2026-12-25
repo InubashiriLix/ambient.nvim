@@ -2,6 +2,29 @@ local M = {
     cases = {},
 }
 
+-- Neovim's runtime module loader (`vim._load_package`) reads the global `vim`
+-- table. Several specs replace `_G.vim` with a minimal stub, which used to
+-- break `require()` for every module loaded afterwards. Restore the real table
+-- only for the duration of the runtime loader, so both styles of spec can run
+-- in one process.
+local real_vim = vim
+for index, loader in ipairs(package.loaders or package.searchers or {}) do
+    if loader == real_vim._load_package then
+        local loaders = package.loaders or package.searchers
+        loaders[index] = function(name)
+            local current = _G.vim
+            _G.vim = real_vim
+            local ok, found, err = pcall(loader, name)
+            _G.vim = current
+            if not ok then
+                error(found, 0)
+            end
+            return found, err
+        end
+        break
+    end
+end
+
 local function inspect(value)
     if type(value) ~= "table" then
         return tostring(value)

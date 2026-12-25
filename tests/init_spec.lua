@@ -403,6 +403,7 @@ t.test("Ambient command completion follows the command tree", function()
     local complete = command_options.Ambient.complete
 
     t.eq(complete("", "Ambient ", 8), {
+        "context",
         "display",
         "focus",
         "next",
@@ -418,11 +419,26 @@ t.test("Ambient command completion follows the command tree", function()
         "stop",
         "toggle",
         "volume",
+        "weather",
     })
     t.eq(complete("p", "Ambient p", 9), { "pause", "play", "previous", "progress" })
     t.eq(complete("", "Ambient toggle ", 15), { "pause", "stop" })
     t.eq(complete("current", "Ambient select current", 22), { "current-playlist-music" })
     t.eq(complete("", "Ambient progress ", 17), { "toggle", "window" })
+    t.eq(complete("", "Ambient context ", 16), {
+        "apply",
+        "autoplay",
+        "clear",
+        "off",
+        "on",
+        "refresh",
+        "rules",
+        "switch",
+        "test",
+        "toggle",
+    })
+    t.eq(complete("im", "Ambient context switch im", 25), { "immediate" })
+    t.eq(complete("", "Ambient weather ", 16), { "city", "location", "refresh", "test" })
     t.eq(complete("", "Ambient status ", 15), {})
     t.truthy(commands.Ambient)
 end)

@@ -4,6 +4,7 @@ ambient-command-migration	ambient.txt	/*ambient-command-migration*
 ambient-commands	ambient.txt	/*ambient-commands*
 ambient-config	ambient.txt	/*ambient-config*
 ambient-contents	ambient.txt	/*ambient-contents*
+ambient-context	ambient.txt	/*ambient-context*
 ambient-health	ambient.txt	/*ambient-health*
 ambient-introduction	ambient.txt	/*ambient-introduction*
 ambient-modes	ambient.txt	/*ambient-modes*
@@ -13,6 +14,11 @@ ambient-requirements	ambient.txt	/*ambient-requirements*
 ambient-setup	ambient.txt	/*ambient-setup*
 ambient-track-popup	ambient.txt	/*ambient-track-popup*
 ambient-troubleshooting	ambient.txt	/*ambient-troubleshooting*
+ambient.context_clear()	ambient.txt	/*ambient.context_clear()*
+ambient.context_refresh()	ambient.txt	/*ambient.context_refresh()*
+ambient.context_set_enabled()	ambient.txt	/*ambient.context_set_enabled()*
+ambient.context_status()	ambient.txt	/*ambient.context_status()*
+ambient.context_test_weather()	ambient.txt	/*ambient.context_test_weather()*
 ambient.hide_progress()	ambient.txt	/*ambient.hide_progress()*
 ambient.next()	ambient.txt	/*ambient.next()*
 ambient.nvim	ambient.txt	/*ambient.nvim*

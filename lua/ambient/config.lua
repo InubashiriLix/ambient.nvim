@@ -3,6 +3,7 @@ local M = {}
 local result          = require("ambient.common.result")
 local playlist        = require("ambient.models.playlist")
 local progress_styles = require("ambient.components.progress_styles")
+local context_rules   = require("ambient.context.rules")
 
 ---@enum AmbientConfigError
 M.Error = {
@@ -113,6 +114,32 @@ local default_config = {
         max_ms = 1000 * 60 * 5, -- 5 minutes
     },
 
+    context = {
+        enable               = false,
+        switch               = "next_track",
+        autoplay             = false,
+        respect_manual       = true,
+        restore_previous     = true,
+        suspend_during_focus = true,
+        notify_on_switch     = false,
+        tick                 = {
+            interval_ms = 60 * 1000,
+        },
+        settle               = {
+            polls        = 2,
+            min_dwell_ms = 10 * 60 * 1000,
+        },
+        weather              = {
+            enable       = true,
+            provider     = "open_meteo",
+            location     = {},
+            doh_url      = nil,
+            refresh_ms   = 15 * 60 * 1000,
+            timeout_ms   = 8000,
+            cache_ttl_ms = 30 * 60 * 1000,
+        },
+    },
+
     show_notification = {
         disable_all                 = false,
         when_finish_setup           = true,
@@ -156,6 +183,19 @@ local valid_cover_backends = {
     ["image.nvim"] = true,
     ascii          = true,
     none           = true,
+}
+
+local valid_context_switch = {
+    immediate  = true,
+    next_track = true,
+    never      = true,
+}
+
+local valid_weather_providers = {
+    auto       = true,
+    open_meteo = true,
+    qweather   = true,
+    weather_cn = true,
 }
 
 local deprecated_progress_fields = {
@@ -341,6 +381,123 @@ local function normalizeProgress(progress)
     end
 end
 
+---@param path string
+---@return boolean
+local function isContextPathLike(path)
+    return path:match("[/\\]") ~= nil
+        or path:sub(1, 1) == "~"
+        or path:sub(1, 1) == "."
+        or path:match("^%a:[/\\]") ~= nil
+end
+
+---@param config AmbientConfig
+---@return table<string, string> named_playlists
+local function normalizeContextPlaylists(config)
+    local ctx     = config.context
+    local named   = {}
+    local entries = {}
+
+    if type(ctx.playlists) ~= "table" then
+        return named
+    end
+
+    for index, item in ipairs(ctx.playlists) do
+        if type(item) ~= "table" then
+            error(string.format("context.playlists[%d] must be a table", index), 0)
+        end
+
+        local path = getPlaylistPath(item)
+        if not isUsablePathString(path) then
+            error(string.format(
+                "context.playlists[%d] path must be a non-empty path, not an angle-bracket placeholder",
+                index
+            ), 0)
+        end
+
+        local abs_path = normalizePath(path)
+        local name     = item.name or abs_path:match("([^/\\]+)$")
+        if type(name) ~= "string" or name:match("%S") == nil then
+            error(string.format("context.playlists[%d].name must be a non-empty string", index), 0)
+        end
+        if named[name] ~= nil then
+            error(string.format("context.playlists[%d].name is duplicated: %s", index, name), 0)
+        end
+        named[name] = abs_path
+
+        local entry = {
+            abs_path        = abs_path,
+            name            = name,
+            ext             = normalizeExtensions(item.ext or item.extensions or config.extensions),
+            recursive_depth = item.recursive_depth or config.recursive_depth,
+            sort_field      = item.sort_field or item.sort_by or playlist.SortField.random,
+            sort_direction  = item.sort_direction or playlist.SortDirection.asc,
+        }
+        table.insert(entries, entry)
+
+        local exists = false
+        for _, existing in ipairs(config.playlists) do
+            if existing.abs_path == abs_path then
+                exists = true
+                break
+            end
+        end
+        if not exists then
+            table.insert(config.playlists, entry)
+        end
+    end
+
+    ctx.playlists = entries
+    return named
+end
+
+---@param config AmbientConfig
+local function normalizeContext(config)
+    local ctx = config.context
+    if type(ctx) ~= "table" then
+        return
+    end
+
+    local named = normalizeContextPlaylists(config)
+
+    if type(ctx.rules) ~= "table" then
+        return
+    end
+
+    local valid, err = context_rules.validate(ctx.rules)
+    if not valid then
+        error(err, 0)
+    end
+
+    for index, rule in ipairs(ctx.rules) do
+        local ref      = rule.playlist
+        local resolved = nil
+
+        if isContextPathLike(ref) then
+            resolved = normalizePath(ref)
+        elseif named[ref] ~= nil then
+            resolved = named[ref]
+        else
+            for _, existing in ipairs(config.playlists) do
+                local base = existing.abs_path:match("([^/\\]+)$")
+                if base == ref then
+                    resolved = existing.abs_path
+                    break
+                end
+            end
+        end
+
+        if resolved == nil then
+            error(string.format(
+                "context.rules[%d].playlist is not a known playlist name or path: %s",
+                index,
+                tostring(ref)
+            ), 0)
+        end
+
+        rule.playlist_path = resolved
+    end
+end
+
 ---@param config AmbientConfig
 local function normalize(config)
     if config.volume ~= nil then
@@ -403,6 +560,300 @@ local function normalize(config)
     end
 
     config.playlists = playlists
+
+    normalizeContext(config)
+end
+
+---@param config AmbientConfig
+local function validateContext(config)
+    local ctx = config.context
+
+    vim.validate({
+        context                      = { ctx, "table", "context must be a table" },
+        context_enable               = {
+            ctx.enable,
+            "boolean",
+            "context.enable must be a boolean",
+        },
+        context_switch               = {
+            ctx.switch,
+            function(value)
+                return valid_context_switch[value] == true
+            end,
+            "context.switch must be immediate, next_track, or never",
+        },
+        context_autoplay             = {
+            ctx.autoplay,
+            "boolean",
+            "context.autoplay must be a boolean",
+        },
+        context_respect_manual       = {
+            ctx.respect_manual,
+            "boolean",
+            "context.respect_manual must be a boolean",
+        },
+        context_restore_previous     = {
+            ctx.restore_previous,
+            "boolean",
+            "context.restore_previous must be a boolean",
+        },
+        context_suspend_focus        = {
+            ctx.suspend_during_focus,
+            "boolean",
+            "context.suspend_during_focus must be a boolean",
+        },
+        context_notify_on_switch     = {
+            ctx.notify_on_switch,
+            "boolean",
+            "context.notify_on_switch must be a boolean",
+        },
+        context_tick                 = { ctx.tick, "table", "context.tick must be a table" },
+        context_settle               = { ctx.settle, "table", "context.settle must be a table" },
+        context_weather              = {
+            ctx.weather,
+            "table",
+            "context.weather must be a table",
+        },
+        context_weather_enable       = {
+            ctx.weather.enable,
+            "boolean",
+            "context.weather.enable must be a boolean",
+        },
+        context_weather_provider     = {
+            ctx.weather.provider,
+            function(value)
+                return valid_weather_providers[value] == true
+            end,
+            "context.weather.provider must be auto, open_meteo, qweather, or weather_cn",
+        },
+    })
+
+    vim.validate({
+        context_tick_interval   = {
+            ctx.tick.interval_ms,
+            function(value)
+                return type(value) == "number" and value >= 5000
+            end,
+            "context.tick.interval_ms must be at least 5000",
+        },
+        context_settle_polls    = {
+            ctx.settle.polls,
+            function(value)
+                return type(value) == "number" and value >= 1 and value % 1 == 0
+            end,
+            "context.settle.polls must be an integer of at least 1",
+        },
+        context_settle_dwell    = {
+            ctx.settle.min_dwell_ms,
+            function(value)
+                return type(value) == "number" and value >= 0
+            end,
+            "context.settle.min_dwell_ms must be zero or greater",
+        },
+        context_weather_refresh = {
+            ctx.weather.refresh_ms,
+            function(value)
+                return type(value) == "number" and value >= 300000
+            end,
+            "context.weather.refresh_ms must be at least 300000 (5 minutes)",
+        },
+        context_weather_timeout = {
+            ctx.weather.timeout_ms,
+            function(value)
+                return type(value) == "number" and value >= 1000
+            end,
+            "context.weather.timeout_ms must be at least 1000",
+        },
+        context_weather_cache   = {
+            ctx.weather.cache_ttl_ms,
+            function(value)
+                return type(value) == "number" and value >= 0
+            end,
+            "context.weather.cache_ttl_ms must be zero or greater",
+        },
+    })
+
+    if ctx.weather.doh_url ~= nil then
+        vim.validate({
+            context_weather_doh_url = {
+                ctx.weather.doh_url,
+                function(value)
+                    if type(value) == "string" then
+                        return value:match("^https?://%S+") ~= nil
+                    end
+                    if type(value) ~= "table" or #value == 0 then
+                        return false
+                    end
+                    for _, item in ipairs(value) do
+                        if type(item) ~= "string" or item:match("^https?://%S+") == nil then
+                            return false
+                        end
+                    end
+                    return true
+                end,
+                "context.weather.doh_url must be an http(s) URL or a list of them",
+            },
+        })
+    end
+
+    if ctx.weather.provider == "qweather" then
+        vim.validate({
+            context_weather_api_host = {
+                ctx.weather.api_host,
+                function(value)
+                    return type(value) == "string"
+                        and value:match("%S") ~= nil
+                        and value:match("%s") == nil
+                end,
+                "context.weather.api_host is required when provider is qweather",
+            },
+            context_weather_key = {
+                ctx.weather.key,
+                function(value)
+                    return type(value) == "string" and value:match("%S") ~= nil
+                end,
+                "context.weather.key is required when provider is qweather",
+            },
+        })
+    end
+
+    local location = ctx.weather.location
+    if location ~= nil then
+        vim.validate({
+            context_weather_location = {
+                location,
+                "table",
+                "context.weather.location must be a table",
+            },
+        })
+
+        if location.city ~= nil then
+            vim.validate({
+                context_weather_city = {
+                    location.city,
+                    function(value)
+                        return type(value) == "string" and value:match("%S") ~= nil
+                    end,
+                    "context.weather.location.city must be a non-empty string",
+                },
+            })
+        end
+
+        if location.city_code ~= nil then
+            vim.validate({
+                context_weather_city_code = {
+                    location.city_code,
+                    function(value)
+                        return (type(value) == "string" or type(value) == "number")
+                            and tostring(value):match("^%d+$") ~= nil
+                    end,
+                    "context.weather.location.city_code must be a numeric weather.com.cn city code",
+                },
+            })
+        end
+
+        if location.latitude ~= nil then
+            vim.validate({
+                context_weather_latitude = {
+                    location.latitude,
+                    function(value)
+                        return type(value) == "number" and value >= -90 and value <= 90
+                    end,
+                    "context.weather.location.latitude must be between -90 and 90",
+                },
+            })
+        end
+
+        if location.longitude ~= nil then
+            vim.validate({
+                context_weather_longitude = {
+                    location.longitude,
+                    function(value)
+                        return type(value) == "number" and value >= -180 and value <= 180
+                    end,
+                    "context.weather.location.longitude must be between -180 and 180",
+                },
+            })
+        end
+
+        if (location.latitude == nil) ~= (location.longitude == nil) then
+            error(
+                "context.weather.location must set both latitude and longitude",
+                0
+            )
+        end
+    end
+
+    local valid, err = context_rules.validate(ctx.rules)
+    if not valid then
+        error(err, 0)
+    end
+
+    if ctx.weather.enable == false then
+        return
+    end
+
+    local has_weather_rule = false
+    for _, rule in ipairs(ctx.rules or {}) do
+        if type(rule) == "table"
+            and type(rule.when) == "table"
+            and rule.when.weather ~= nil
+        then
+            has_weather_rule = true
+            break
+        end
+    end
+
+    if not has_weather_rule then
+        return
+    end
+
+    local has_coordinates = location ~= nil
+        and type(location.latitude) == "number"
+        and type(location.longitude) == "number"
+    local has_city = location ~= nil
+        and type(location.city) == "string"
+        and location.city:match("%S") ~= nil
+    local has_city_code = location ~= nil
+        and location.city_code ~= nil
+        and tostring(location.city_code):match("^%d+$") ~= nil
+
+    if ctx.weather.provider == "weather_cn" then
+        if not has_city_code then
+            error(
+                "context.weather.location.city_code is required when provider is weather_cn",
+                0
+            )
+        end
+        return
+    end
+
+    if ctx.weather.provider == "qweather" then
+        if not has_city_code and not has_coordinates then
+            error(
+                "context.weather.location.city_code or latitude/longitude is required when provider is qweather",
+                0
+            )
+        end
+        return
+    end
+
+    if ctx.weather.provider == "auto" then
+        if not has_coordinates and not has_city and not has_city_code then
+            error(
+                "context.weather.location requires city, latitude/longitude, or city_code when provider is auto",
+                0
+            )
+        end
+        return
+    end
+
+    if not has_coordinates and not has_city then
+        error(
+            "context.weather.location.city or latitude/longitude is required when weather rules are configured",
+            0
+        )
+    end
 end
 
 ---@param config AmbientConfig
@@ -963,6 +1414,8 @@ local function validate(config)
             })
         end
     end
+
+    validateContext(config)
 end
 
 ---@return AmbientConfig

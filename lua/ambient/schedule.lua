@@ -19,6 +19,8 @@ local Error = {
     INVALID_RESUME_STATE       = "INVALID_RESUME_STATE",
     SAVED_PLAYLIST_UNAVAILABLE = "SAVED_PLAYLIST_UNAVAILABLE",
     SAVED_TRACK_UNAVAILABLE    = "SAVED_TRACK_UNAVAILABLE",
+    PLAYLIST_NOT_FOUND         = "PLAYLIST_NOT_FOUND",
+    INVALID_SWITCH             = "INVALID_SWITCH",
 }
 
 ---@enum ScheduleState
@@ -81,6 +83,7 @@ local State = {
 ---@field last_error? string
 ---@field playlist_warnings AmbientPlaylistWarning[]
 ---@field random_seed_initialized boolean
+---@field pending_switch? { abs_path: string, rule?: string } A playlist switch requested for the next track boundary.
 ---@field selectPlaylist fun(self: AmbientSchedule, index: integer, sort_field?: SortField, sort_direction?: SortDirection, expected_playlist?: AmbientPlayList): AmbientResult<nil, AmbientPlayListSelectorError>
 ---@field playSelectedMusic fun(self: AmbientSchedule, selected_playlist: AmbientPlayList, source_index: integer): AmbientResult<AmbientMusic, AmbientPlayListSelectorError|AmbientScheduleError>
 local M = {
@@ -93,6 +96,7 @@ local M = {
     total_music_count           = 0,
     playlist_warnings           = {},
     random_seed_initialized     = false,
+    pending_switch              = nil,
 }
 
 local playNow
@@ -152,6 +156,7 @@ local function resetToReadyAfterPlaylistSelection()
     M.current_music_from_playlist = false
     M.next_due_time_ms            = nil
     M.last_error                  = nil
+    M.pending_switch              = nil
     setState(M.State.READY)
 end
 
@@ -330,6 +335,15 @@ end
 
 ---@return AmbientResult<nil, AmbientScheduleError>
 playNow = function()
+    local pending = M.pending_switch
+    if pending ~= nil then
+        M.pending_switch = nil
+        local selected = M:selectPlaylistByPath(pending.abs_path)
+        if not selected.ok then
+            M.last_error = "requested playlist unavailable: " .. tostring(selected.err)
+        end
+    end
+
     return playAdjacent("next")
 end
 
@@ -353,6 +367,7 @@ function M:setup(config)
     self.last_error                  = nil
     self.playlist_warnings           = {}
     selector:reset()
+    self.pending_switch = nil
 
     for _, playlist_config in ipairs(config.playlists or {}) do
         local created = playlist:new(
@@ -553,6 +568,136 @@ function M:selectPlaylist(index, sort_field, sort_direction, expected_playlist)
 
     resetToReadyAfterPlaylistSelection()
     return result.ok(nil)
+end
+
+---@param abs_path string
+---@return AmbientResult<integer, AmbientPlayListSelectorError|AmbientScheduleError>
+local function findPlaylistIndexByPath(abs_path)
+    if type(abs_path) ~= "string" or abs_path == "" then
+        return result.err(M.Error.PLAYLIST_NOT_FOUND)
+    end
+
+    local snapshot = selector:snapshot()
+    if not snapshot.ok then
+        return result.err(snapshot.err)
+    end
+
+    for index, item in ipairs(snapshot.value.playlists) do
+        if item.abs_path == abs_path then
+            return result.ok(index)
+        end
+    end
+
+    return result.err(M.Error.PLAYLIST_NOT_FOUND)
+end
+
+---Select a playlist by its absolute path.
+---@param abs_path string
+---@param sort_field? SortField
+---@param sort_direction? SortDirection
+---@return AmbientResult<nil, AmbientPlayListSelectorError|AmbientScheduleError>
+function M:selectPlaylistByPath(abs_path, sort_field, sort_direction)
+    local found = findPlaylistIndexByPath(abs_path)
+    if not found.ok then
+        return result.err(found.err)
+    end
+
+    return self:selectPlaylist(found.value, sort_field, sort_direction)
+end
+
+---Request a playlist switch according to the requested policy.
+---
+---* `immediate` while playing: switch and start the target playlist now.
+---* `next_track` (or any mode while paused/interval): remember the target and
+---  apply it right before the next track starts.
+---* `never`: only validate and record, do not touch playback.
+---
+---When `autoplay` is true and the scheduler is idle (READY/STOPPED), the
+---target playlist starts immediately.
+---@param abs_path string
+---@param opts? { switch?: "immediate"|"next_track"|"never", autoplay?: boolean, rule?: string }
+---@return AmbientResult<{ mode: "applied"|"pending"|"recorded" }, AmbientPlayListSelectorError|AmbientScheduleError>
+function M:requestPlaylist(abs_path, opts)
+    opts = opts or {}
+
+    local mode = opts.switch or "next_track"
+    if mode ~= "immediate" and mode ~= "next_track" and mode ~= "never" then
+        return result.err(M.Error.INVALID_SWITCH)
+    end
+
+    local found = findPlaylistIndexByPath(abs_path)
+    if not found.ok then
+        return result.err(found.err)
+    end
+
+    local snapshot = selector:snapshot()
+    if not snapshot.ok then
+        return result.err(snapshot.err)
+    end
+
+    local target = snapshot.value.playlists[found.value]
+    if target == nil or target:isEmpty() then
+        return result.err(M.Error.EMPTY_PLAYLIST)
+    end
+
+    if mode == "never" then
+        return result.ok({ mode = "recorded" })
+    end
+
+    if self.state == State.PLAYING and mode == "immediate" then
+        local selected = self:selectPlaylistByPath(abs_path)
+        if not selected.ok then
+            return selected
+        end
+
+        local played = playNow()
+        if not played.ok then
+            return played
+        end
+
+        return result.ok({ mode = "applied" })
+    end
+
+    local can_start = self.state == State.READY or self.state == State.STOPPED
+    if opts.autoplay == true and can_start then
+        local selected = self:selectPlaylistByPath(abs_path)
+        if not selected.ok then
+            return selected
+        end
+
+        local started = self:start()
+        if not started.ok then
+            return started
+        end
+
+        return result.ok({ mode = "applied" })
+    end
+
+    self.pending_switch = {
+        abs_path = abs_path,
+        rule     = opts.rule,
+    }
+
+    return result.ok({ mode = "pending" })
+end
+
+---@return { abs_path: string, rule?: string }?
+function M:getPendingSwitch()
+    return self.pending_switch
+end
+
+function M:clearPendingSwitch()
+    self.pending_switch = nil
+end
+
+---@return string?
+function M:currentPlaylistPath()
+    local current = selector:current()
+    if not current.ok then
+        return nil
+    end
+
+    return current.value.abs_path
 end
 
 ---@param selected_playlist AmbientPlayList

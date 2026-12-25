@@ -12,6 +12,8 @@ local resume_state    = require("ambient.resume_state")
 local selection       = require("ambient.selection")
 local track_popup     = require("ambient.components.track_popup")
 local progress_window = require("ambient.components.progress_window")
+local context         = require("ambient.context")
+local context_rules   = require("ambient.context.rules")
 
 -- bonus
 local focus    = require("ambient.bonus.focus")
@@ -93,6 +95,15 @@ local function registerPopupEvents()
             end
         end,
     })
+
+    vim.api.nvim_create_autocmd("User", {
+        group    = group,
+        pattern  = "AmbientFocusStateChanged",
+        desc     = "Re-evaluate ambient context rules when the focus phase changes",
+        callback = function()
+            context.onFocusStateChanged()
+        end,
+    })
 end
 
 ---@param message string
@@ -132,6 +143,126 @@ local function formatStatus(status)
         status.total_music_count,
         status.playlist_count
     )
+end
+
+---@param values string[]
+---@param prefix string
+---@return string[]
+local function filterByPrefix(values, prefix)
+    local matches = {}
+    for _, value in ipairs(values) do
+        if value:sub(1, #prefix) == prefix then
+            table.insert(matches, value)
+        end
+    end
+    table.sort(matches)
+    return matches
+end
+
+---@return string
+local function formatWeatherStatus()
+    local status  = context.status()
+    local weather = status.weather
+
+    if weather == nil or (weather.condition == nil and weather.error == nil) then
+        return "Ambient weather: no data yet"
+    end
+
+    local parts = {}
+    if weather.condition ~= nil then
+        table.insert(parts, "condition: " .. tostring(weather.condition))
+    end
+    if weather.temperature_c ~= nil then
+        table.insert(parts, string.format("temperature: %.1fC", weather.temperature_c))
+    end
+    if weather.precipitation_mm ~= nil then
+        table.insert(parts, string.format("precipitation: %.1fmm", weather.precipitation_mm))
+    end
+    if weather.rain_incoming_within_min ~= nil then
+        table.insert(parts, string.format("rain in %dmin", weather.rain_incoming_within_min))
+    end
+    if weather.location_name ~= nil then
+        table.insert(parts, tostring(weather.location_name))
+    end
+    table.insert(parts, weather.stale and "stale" or "fresh")
+    if weather.fetched_at ~= nil then
+        table.insert(parts, "fetched " .. os.date("%H:%M", weather.fetched_at))
+    end
+    if weather.error ~= nil then
+        table.insert(parts, "error: " .. tostring(weather.error))
+    end
+
+    return "Ambient weather: " .. table.concat(parts, ", ")
+end
+
+---@return string
+local function formatContextStatus()
+    local status = context.status()
+
+    if not status.ready then
+        return "Ambient context: not ready"
+    end
+    if not status.enabled then
+        return "Ambient context: disabled"
+    end
+
+    local lines = {
+        string.format(
+            "Ambient context: %s, %d rule(s), switch=%s, autoplay=%s",
+            status.running and "running" or "stopped",
+            status.rule_count,
+            tostring(status.switch),
+            tostring(status.autoplay)
+        ),
+        formatWeatherStatus(),
+    }
+
+    if status.active_rule ~= nil then
+        table.insert(lines, string.format(
+            "active rule: %s -> %s (%s)",
+            status.active_rule,
+            tostring(status.active_playlist),
+            tostring(status.active_mode)
+        ))
+    else
+        table.insert(lines, "active rule: none")
+    end
+
+    if status.pending ~= nil then
+        table.insert(lines, "pending switch: " .. tostring(status.pending.abs_path))
+    end
+    if status.manual_override then
+        table.insert(lines, "manual override: on (weather will not switch playlists)")
+    end
+    if status.last_error ~= nil then
+        table.insert(lines, "last error: " .. tostring(status.last_error))
+    end
+
+    return table.concat(lines, "\n")
+end
+
+---@return string
+local function formatContextRules()
+    local compiled = context.rules()
+    if #compiled == 0 then
+        return "Ambient context: no rules configured"
+    end
+
+    local status = context.status()
+    local lines  = { "Ambient context rules (priority high -> low):" }
+    for _, rule in ipairs(compiled) do
+        local marker = status.active_rule == rule.name and "*" or " "
+        table.insert(lines, string.format(
+            "%s %-14s p=%-4d -> %-30s [%s]",
+            marker,
+            rule.name,
+            rule.priority,
+            tostring(rule.playlist_path or rule.playlist),
+            context_rules.describe(rule)
+        ))
+    end
+
+    return table.concat(lines, "\n")
 end
 
 ---@generic T
@@ -174,6 +305,59 @@ local function reportResult(r, ok_message)
     notify("Ambient error: " .. tostring(r.err), vim.log.levels.ERROR)
 end
 
+---@return string[]
+local function contextPresetNames()
+    local names = {}
+    for name in pairs(context.presets) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+---@param preset string
+local function runContextTest(preset)
+    local value = vim.trim(preset)
+    if value == "" then
+        notify("Ambient weather test requires a preset name", vim.log.levels.ERROR)
+        return
+    end
+
+    local tested = context.testWeather(value)
+    if not tested.ok then
+        reportResult(tested)
+        return
+    end
+
+    if tested.value.rule ~= nil then
+        notify(string.format(
+            "Ambient weather test: %s -> rule %s",
+            value,
+            tested.value.rule
+        ))
+    else
+        notify(string.format("Ambient weather test: %s -> no rule matched", value))
+    end
+end
+
+---@param message? string
+local function refreshContext(message)
+    local requested = context.refresh(function(res)
+        if res.ok then
+            notify(message or ("Ambient weather refreshed. " .. formatWeatherStatus()))
+        else
+            notify(
+                "Ambient weather refresh failed: " .. tostring(res.err),
+                vim.log.levels.WARN
+            )
+        end
+    end)
+
+    if not requested.ok then
+        reportResult(requested)
+    end
+end
+
 function M.register_commands()
     if commands_registered then
         return
@@ -197,7 +381,9 @@ function M.register_commands()
     })
 
     ---@class AmbientCommandNode
-    ---@field run? fun()
+    ---@field run? fun(arg?: string)
+    ---@field raw_arg? boolean
+    ---@field complete? fun(arg_lead: string): string[]
     ---@field children? table<string, AmbientCommandNode>
 
     ---@type AmbientCommandNode
@@ -300,6 +486,172 @@ function M.register_commands()
                         run = function()
                             local toggled = M.toggle_progress_window()
                             if not toggled.ok then reportResult(toggled) end
+                        end,
+                    },
+                },
+            },
+            context  = {
+                run = function()
+                    notify(formatContextStatus())
+                end,
+                children = {
+                    on      = {
+                        run = function()
+                            reportResult(context.setEnabled(true), "Ambient context enabled")
+                        end,
+                    },
+                    off     = {
+                        run = function()
+                            reportResult(context.setEnabled(false), "Ambient context disabled")
+                        end,
+                    },
+                    toggle  = {
+                        run = function()
+                            local enabled = not context.status().enabled
+                            local toggled = context.setEnabled(enabled)
+                            if toggled.ok then
+                                notify("Ambient context " .. (enabled and "enabled" or "disabled"))
+                            else
+                                reportResult(toggled)
+                            end
+                        end,
+                    },
+                    refresh = {
+                        run = function()
+                            refreshContext()
+                        end,
+                    },
+                    switch  = {
+                        raw_arg  = true,
+                        complete = function(arg_lead)
+                            return filterByPrefix(
+                                { "immediate", "next_track", "never" },
+                                arg_lead
+                            )
+                        end,
+                        run      = function(mode)
+                            local value = vim.trim(mode)
+                            local set   = context.setSwitch(value)
+                            reportResult(
+                                set,
+                                set.ok and ("Ambient context switch mode: " .. value) or nil
+                            )
+                        end,
+                    },
+                    autoplay = {
+                        raw_arg  = true,
+                        complete = function(arg_lead)
+                            return filterByPrefix({ "on", "off" }, arg_lead)
+                        end,
+                        run      = function(value)
+                            local normalized = vim.trim(value)
+                            if normalized ~= "on" and normalized ~= "off" then
+                                notify(
+                                    "Ambient context autoplay expects on or off",
+                                    vim.log.levels.ERROR
+                                )
+                                return
+                            end
+                            local set = context.setAutoplay(normalized == "on")
+                            reportResult(
+                                set,
+                                set.ok and ("Ambient context autoplay: " .. normalized) or nil
+                            )
+                        end,
+                    },
+                    rules   = {
+                        run = function()
+                            notify(formatContextRules())
+                        end,
+                    },
+                    apply   = {
+                        raw_arg  = true,
+                        complete = function(arg_lead)
+                            local names = {}
+                            for _, rule in ipairs(context.rules()) do
+                                table.insert(names, rule.name)
+                            end
+                            return filterByPrefix(names, arg_lead)
+                        end,
+                        run      = function(name)
+                            local applied = context.applyRule(vim.trim(name))
+                            if applied.ok then
+                                notify("Ambient context applied rule: " .. applied.value.name)
+                            else
+                                reportResult(applied)
+                            end
+                        end,
+                    },
+                    clear   = {
+                        run = function()
+                            reportResult(
+                                context.clearOverride(),
+                                "Ambient context override cleared"
+                            )
+                        end,
+                    },
+                    test    = {
+                        raw_arg  = true,
+                        complete = function(arg_lead)
+                            return filterByPrefix(contextPresetNames(), arg_lead)
+                        end,
+                        run      = runContextTest,
+                    },
+                },
+            },
+            weather  = {
+                run = function()
+                    notify(formatWeatherStatus())
+                end,
+                children = {
+                    refresh  = {
+                        run = function()
+                            refreshContext()
+                        end,
+                    },
+                    test     = {
+                        raw_arg  = true,
+                        complete = function(arg_lead)
+                            return filterByPrefix(contextPresetNames(), arg_lead)
+                        end,
+                        run      = runContextTest,
+                    },
+                    city     = {
+                        raw_arg = true,
+                        run     = function(city)
+                            local value = vim.trim(city)
+                            if value == "" then
+                                notify(
+                                    "Ambient weather city requires a city name",
+                                    vim.log.levels.ERROR
+                                )
+                                return
+                            end
+                            reportResult(
+                                context.setCity(value),
+                                "Ambient weather city: " .. value
+                            )
+                        end,
+                    },
+                    location = {
+                        raw_arg = true,
+                        run     = function(args)
+                            local latitude, longitude = args:match(
+                                "^%s*(%-?%d+%.?%d*)%s+(%-?%d+%.?%d*)%s*$"
+                            )
+                            local lat = tonumber(latitude)
+                            local lon = tonumber(longitude)
+                            if lat == nil or lon == nil then
+                                notify(
+                                    "Ambient weather location expects <latitude> <longitude>",
+                                    vim.log.levels.ERROR
+                                )
+                                return
+                            end
+                            reportResult(
+                                context.setCoordinates(lat, lon),
+                                string.format("Ambient weather location: %.4f, %.4f", lat, lon)
+                            )
                         end,
                     },
                 },
@@ -461,6 +813,9 @@ function M.register_commands()
                         return {}
                     end
                     node = node.children[token]
+                    if node.complete ~= nil then
+                        return node.complete(arg_lead)
+                    end
                     if node.raw_arg then
                         return vim.fn.getcompletion(arg_lead, "file")
                     end
@@ -523,6 +878,14 @@ function M.setup(opts)
         return popup_ready
     end
     registerPopupEvents()
+
+    local context_ready = context.setup(cfg.value.context)
+    if not context_ready.ok then
+        notify(
+            "Context setup failed: " .. tostring(context_ready.err),
+            vim.log.levels.WARN
+        )
+    end
 
     if cfg.value.show_notification.when_finish_setup then
         notify("Ambient setup finished", vim.log.levels.INFO, "when_finish_setup")
@@ -633,6 +996,7 @@ function M.play(path)
     end)
     progress:refresh()
     if played.ok then
+        context.note_manual_action()
         notify("Ambient playing: " .. path, vim.log.levels.INFO, "when_start_playing")
     end
     return played
@@ -649,6 +1013,7 @@ function M.resume()
     end)
     progress:refresh()
     if resumed.ok then
+        context.note_manual_action()
         local status = schedule:getStatus()
         if status.current_music_name ~= nil then
             notify("Ambient playing: " .. status.current_music_name, vim.log.levels.INFO,
@@ -701,6 +1066,9 @@ function M.select_playlist(index)
     local selected = withReady(function()
         return schedule:selectPlaylist(index)
     end)
+    if selected.ok then
+        context.note_manual_action()
+    end
     progress:refresh()
 
     return selected
@@ -708,23 +1076,35 @@ end
 
 ---@return AmbientResult<nil, any>
 function M.select_playlist_ui()
-    return withReady(function()
+    local selected = withReady(function()
         return selection.select_playlist(notify)
     end)
+    if selected.ok then
+        context.note_manual_action()
+    end
+    return selected
 end
 
 ---@return AmbientResult<nil, any>
 function M.select_music_item()
-    return withReady(function()
+    local selected = withReady(function()
         return selection.select_music(notify)
     end)
+    if selected.ok then
+        context.note_manual_action()
+    end
+    return selected
 end
 
 ---@return AmbientResult<nil, any>
 function M.select_current_playlist_music_item()
-    return withReady(function()
+    local selected = withReady(function()
         return selection.select_current_playlist_music(notify)
     end)
+    if selected.ok then
+        context.note_manual_action()
+    end
+    return selected
 end
 
 ---@return AmbientResult<boolean, any>
@@ -757,6 +1137,39 @@ end
 ---@return AmbientResult<AmbientScheduleStatus, any>
 function M.status()
     return schedule:get()
+end
+
+---Current context engine status (weather snapshot, active rule, pending switch).
+---@return table
+function M.context_status()
+    return context.status()
+end
+
+---Force a weather refresh and rule evaluation.
+---@param cb? fun(res: AmbientResult<any, string>)
+---@return AmbientResult<nil, string>
+function M.context_refresh(cb)
+    return context.refresh(cb)
+end
+
+---Enable or disable automatic context switching at runtime.
+---@param enabled boolean
+---@return AmbientResult<nil, string>
+function M.context_set_enabled(enabled)
+    return context.setEnabled(enabled)
+end
+
+---Undo the current context override and return to the previous playlist.
+---@return AmbientResult<nil, string>
+function M.context_clear()
+    return context.clearOverride()
+end
+
+---Inject a fake weather snapshot. Mainly for demos and tests.
+---@param preset string
+---@return AmbientResult<{ preset: string, rule: string? }, string>
+function M.context_test_weather(preset)
+    return context.testWeather(preset)
 end
 
 return M

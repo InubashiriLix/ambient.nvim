@@ -18,6 +18,7 @@ Neovim.
 - Pause and resume the current track.
 - Random or sequential track selection.
 - Single directory, multiple directories, or explicit playlists.
+- Context rules that switch playlists based on weather, local time, and focus state.
 - A short-lived corner popup with title, artist, album, and cover art.
 - Optional `lualine.nvim` progress component.
 - User commands and `:checkhealth ambient`.
@@ -82,6 +83,7 @@ This is a bunny egg. Try it yourself pls :)
 
 - Neovim
 - `mpv`
+- `curl`, for context rules with the weather source
 - `ffprobe`, optional, for accurate track duration and progress
 - `image.nvim` or `img2txt`, optional, for cover rendering in the track popup
 - `lualine.nvim`, optional, for the statusline progress component
@@ -213,6 +215,165 @@ interval = {
 }
 ```
 
+## Context Rules
+
+`ambient.nvim` can switch playlists based on the environment. Three sources are
+supported:
+
+- `weather` — current conditions from Open-Meteo (keyless), including the next
+  hour of precipitation.
+- `time` — local clock windows, weekdays, and night.
+- `focus` — the bonus tomato clock phase.
+
+Rules are declarative. Every namespace present in `when` must match (AND).
+Inside a namespace every field must match, except `conditions`, which is OR.
+Rules are sorted by `priority` (descending) and then by declaration order; the
+first match wins.
+
+```lua
+require("ambient").setup({
+    music_dir = "~/music/ambient",
+    context = {
+        enable           = true,
+        switch           = "next_track", -- immediate | next_track | never
+        autoplay         = false,
+        respect_manual   = true,
+        restore_previous = true,
+        settle           = { polls = 2, min_dwell_ms = 10 * 60 * 1000 },
+        weather          = {
+            -- city is geocoded once and cached, or pass latitude/longitude
+            location = { city = "Shanghai" },
+            -- Optional: resolve the API host through DoH when your system DNS
+            -- poisons it (common for api.open-meteo.com in some networks).
+            -- doh_url = {
+            --     "https://dns.alidns.com/resolve",
+            --     "https://doh.pub/dns-query",
+            -- },
+        },
+        playlists = {
+            { name = "rain",  path = "~/music/weather/rain" },
+            { name = "storm", path = "~/music/weather/storm" },
+            { name = "night", path = "~/music/weather/night" },
+        },
+        rules = {
+            {
+                name     = "storm",
+                priority = 100,
+                playlist = "storm",
+                when     = { weather = { conditions = { "thunder", "hail" } } },
+            },
+            {
+                name     = "rain",
+                priority = 90,
+                playlist = "rain",
+                when     = {
+                    weather = {
+                        conditions           = { "rain", "drizzle" },
+                        precipitation_min_mm = 0.2,
+                    },
+                },
+            },
+            {
+                name     = "rain_incoming",
+                priority = 80,
+                playlist = "rain",
+                when     = { weather = { rain_incoming_within_min = 30 } },
+            },
+            {
+                name     = "night",
+                priority = 20,
+                playlist = "night",
+                when     = { time = { after = "22:00", before = "06:00" } },
+            },
+        },
+    },
+})
+```
+
+`context.playlists` entries are merged into the normal playlist list; they are
+scanned like any other playlist and can be selected manually.
+
+### Rule fields
+
+| Source    | Field                                          | Meaning                                                                                                                  |
+| --------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `weather` | `conditions`                                   | OR list: `clear`, `mainly_clear`, `partly_cloudy`, `cloudy`, `overcast`, `fog`, `drizzle`, `rain`, `heavy_rain`, `freezing_rain`, `snow`, `thunder`, `hail`. |
+| `weather` | `is_day`                                       | Boolean.                                                                                                                 |
+| `weather` | `temperature_min_c` / `temperature_max_c`      | Celsius bounds.                                                                                                          |
+| `weather` | `feels_like_min_c` / `feels_like_max_c`        | Apparent temperature bounds.                                                                                             |
+| `weather` | `precipitation_min_mm` / `precipitation_max_mm` | Current precipitation bounds.                                                                                           |
+| `weather` | `wind_min_kph` / `wind_max_kph`                | Wind bounds.                                                                                                             |
+| `weather` | `humidity_min` / `humidity_max`                | Relative humidity bounds.                                                                                                |
+| `weather` | `cloud_min` / `cloud_max`                      | Cloud cover bounds.                                                                                                      |
+| `weather` | `rain_incoming_within_min`                     | Matches when rain starts within N minutes.                                                                               |
+| `time`    | `after` / `before`                             | `HH:MM` window; wraps across midnight.                                                                                   |
+| `time`    | `weekdays`                                     | List of ISO weekdays, `1` = Monday … `7` = Sunday.                                                                       |
+| `time`    | `night`                                        | Boolean; night is 20:00–05:59.                                                                                           |
+| `focus`   | `phase`                                        | `IDLE`, `FOCUS`, `RELAX`, or a list of them.                                                                              |
+| `focus`   | `active`                                       | Boolean.                                                                                                                 |
+
+### Switching behavior
+
+| Scheduler state     | `immediate`                          | `next_track`                  | `never`      |
+| ------------------- | ------------------------------------ | ----------------------------- | ------------ |
+| `PLAYING`           | Switch and start now.                | Apply before the next track.  | Record only. |
+| `PAUSED`            | Pending.                             | Pending.                      | Record only. |
+| `INTERVAL` / `NEXT` | Pending.                             | Pending.                      | Record only. |
+| `READY` / `STOPPED` | Pending, or start now if `autoplay`. | Same.                         | Record only. |
+
+Safety behavior:
+
+- Weather rules need `settle.polls` consecutive matching evaluations, and no
+  switch happens within `settle.min_dwell_ms` of the previous one.
+- Failed or expired weather requests mark the snapshot `stale`. Stale data never
+  creates a new decision, so a network outage cannot flip your playlist.
+- Selecting a playlist manually (`:Ambient select playlist`, `:Ambient select
+  music`, `:Ambient play`) sets a manual override. The engine keeps recording
+  but does not switch again until a different rule starts matching or you run
+  `:Ambient context clear`.
+- While the focus clock is running, automatic switching is suspended unless the
+  rule explicitly targets `focus`.
+- When no rule matches anymore, `restore_previous` returns to the playlist that
+  was active before the override.
+
+### Context commands
+
+| Command                                                | Action                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `:Ambient context`                                     | Show the weather snapshot, active rule, and pending switch.               |
+| `:Ambient context on` / `off` / `toggle`               | Enable or disable automatic switching at runtime.                         |
+| `:Ambient context refresh`                             | Fetch weather immediately and re-evaluate rules.                          |
+| `:Ambient context switch immediate\|next_track\|never` | Change the switch policy for this session.                                |
+| `:Ambient context autoplay on\|off`                    | Allow or forbid starting playback when idle.                              |
+| `:Ambient context rules`                               | List rules, priorities, and the active one.                               |
+| `:Ambient context apply <rule>`                        | Force a rule now, bypassing settle and dwell.                             |
+| `:Ambient context clear`                               | Undo the override and return to the previous playlist.                    |
+| `:Ambient context test <preset>`                       | Inject a fake snapshot; useful for demos.                                 |
+| `:Ambient weather`                                     | Show only the weather part of the context status.                         |
+| `:Ambient weather refresh`                             | Same as `context refresh`.                                                |
+| `:Ambient weather test <preset>`                       | Presets: `clear`, `night`, `cloudy`, `overcast`, `fog`, `drizzle`, `rain`, `rain_incoming`, `heavy_rain`, `snow`, `thunder`, `hot`, `cold`. |
+| `:Ambient weather city <name>`                         | Override the location with a city name for this session.                  |
+| `:Ambient weather location <lat> <lon>`                | Override the location with coordinates for this session.                  |
+
+Weather data comes from Open-Meteo, so no API key is required. Requests are made
+with `curl` and are fully asynchronous; Neovim never blocks. On mainland
+networks where the API hostname is poisoned, point `context.weather.doh_url` at
+AliDNS/doh.pub; `provider = "auto"` keeps Open-Meteo first and falls back to
+weather_cn only when it cannot connect.
+
+### Weather providers
+
+| Provider | Notes |
+| -------- | ----- |
+| `auto` | Tries `open_meteo` first, then `weather_cn`. Best default when the network may block the Open-Meteo host: you keep 15-minute precipitation when it works, and still get current conditions when it does not. Set both `location.latitude`/`longitude` and `location.city_code` so either branch can serve. |
+| `open_meteo` (default) | Global, keyless, includes 15-minute precipitation (`rain_incoming_within_min`). If your network poisons or blocks `api.open-meteo.com`, set `context.weather.doh_url` (see below). |
+| `qweather` | QWeather (和风天气), observed current conditions plus 5-minute precipitation for the next two hours. Requires your own API Host and key (`context.weather.api_host`, `context.weather.key`) and latitude/longitude for the minutely endpoint. Best rain detection in mainland China. |
+| `weather_cn` | China Weather (`d1.weather.com.cn`), keyless, domestic and fast. Requires `context.weather.location.city_code`, for example `101020100` for Shanghai. No short-range forecast, so `rain_incoming_within_min` never matches. |
+
+`doh_url` accepts one endpoint or a list. Ambient resolves the API hostname
+through DoH, tries every returned A record in parallel, drops addresses that
+keep timing out, and caches the result until its TTL expires.
+
 ## Commands
 
 | Command                                  | Action                                                                |
@@ -234,6 +395,8 @@ interval = {
 | `:Ambient progress window`               | Toggle the focused playback-progress control window.                  |
 | `:Ambient focus`                         | Run one focus/relax cycle with the bundled music.                     |
 | `:Ambient sisyphus`                      | Run the bonus Sisyphus animation and music.                           |
+| `:Ambient context ...`                   | Environment rules and weather. See [Context Rules](#context-rules).   |
+| `:Ambient weather ...`                   | Weather status, refresh, and test presets.                            |
 
 Subcommands support completion at each level. For example, completing after
 `:Ambient select` offers all selection commands.
@@ -446,6 +609,34 @@ Playlist options:
 Unavailable playlist directories are skipped with a warning when at least one
 configured playlist can be loaded. Setup fails when none of them are usable.
 
+Context options:
+
+| Option                                          | Meaning                                                                                   |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `context.enable`                                | Enable environment rules.                                                                 |
+| `context.switch`                                | Default policy: `immediate`, `next_track`, or `never`.                                    |
+| `context.autoplay`                              | Start playback when a rule applies while the scheduler is idle.                           |
+| `context.respect_manual`                        | Keep manual playlist choices until conditions change.                                     |
+| `context.restore_previous`                      | Return to the previous playlist when no rule matches anymore.                             |
+| `context.suspend_during_focus`                  | Suspend automatic switching while the focus clock runs.                                   |
+| `context.notify_on_switch`                      | Notify when a rule switches playlists.                                                    |
+| `context.tick.interval_ms`                      | Rule re-evaluation interval, at least 5000 ms.                                            |
+| `context.settle.polls`                          | Consecutive matching evaluations required for weather rules.                              |
+| `context.settle.min_dwell_ms`                   | Minimum time between automatic switches.                                                  |
+| `context.weather.enable`                        | Enable the weather source.                                                                |
+| `context.weather.provider`                      | `auto`, `open_meteo` (default), `qweather`, or `weather_cn`.                              |
+| `context.weather.api_host`                      | QWeather API Host, for example `https://xxxx.re.qweatherapi.com`; required for `qweather`. |
+| `context.weather.key`                           | QWeather API key; required for `qweather`. Prefer `os.getenv("QWEATHER_KEY")`.             |
+| `context.weather.location.city`                 | City name for Open-Meteo; geocoded once and cached.                                       |
+| `context.weather.location.city_code`            | Location id for `weather_cn`/`qweather`, for example `101020100`.                          |
+| `context.weather.location.latitude` / `.longitude` | Explicit coordinates. Takes precedence over `city`; both must be set together.         |
+| `context.weather.refresh_ms`                    | Weather poll interval, at least 300000 ms (5 minutes).                                    |
+| `context.weather.timeout_ms`                    | `curl` request timeout.                                                                   |
+| `context.weather.cache_ttl_ms`                  | How long a cached snapshot still counts as fresh.                                         |
+| `context.weather.doh_url`                       | Optional DoH endpoint or list of endpoints used to pin the API hostname on poisoned networks. |
+| `context.playlists[]`                           | `{ name, path }` definitions merged into the normal playlist list.                        |
+| `context.rules[]`                               | `{ name, priority, switch?, autoplay?, playlist, when }` rules.                          |
+
 Progress options:
 
 | Option                               | Meaning                                                                                          |
@@ -483,7 +674,9 @@ Progress options:
 :checkhealth ambient
 ```
 
-This checks `mpv`, optional `ffprobe`, and configured music directories.
+This checks `mpv`, optional `ffprobe`, and configured music directories. When
+context rules are enabled it also checks `curl`, the weather location, weather
+playlist directories, and the age of the last weather snapshot.
 
 ## Documentation
 
